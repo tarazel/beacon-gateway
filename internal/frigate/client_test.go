@@ -223,7 +223,7 @@ func TestEnsureCachedClip_FastPathSkipsFetch(t *testing.T) {
 		t.Fatalf("seed cache: %v", err)
 	}
 
-	path, err := c.EnsureCachedClip(context.Background(), "evt1", dir)
+	path, err := c.EnsureCachedClip(context.Background(), "evt1", dir, ClipSpan{})
 	if err != nil {
 		t.Fatalf("EnsureCachedClip: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestEnsureCachedClip_SurvivesCallerCancellation(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	_, err := c.EnsureCachedClip(cancelledCtx, "evt1", dir)
+	_, err := c.EnsureCachedClip(cancelledCtx, "evt1", dir, ClipSpan{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled for a pre-cancelled caller, got %v", err)
 	}
@@ -276,7 +276,7 @@ func TestEnsureCachedClip_SurvivesCallerCancellation(t *testing.T) {
 	// caller kicked off, while it's still held open upstream.
 	secondDone := make(chan struct{})
 	go func() {
-		c.EnsureCachedClip(context.Background(), "evt1", dir) // errors post-download (no ffmpeg in test env); irrelevant here
+		c.EnsureCachedClip(context.Background(), "evt1", dir, ClipSpan{}) // errors post-download (no ffmpeg in test env); irrelevant here
 		close(secondDone)
 	}()
 	time.Sleep(150 * time.Millisecond) // let the second caller join before we let the job finish
@@ -319,7 +319,7 @@ func TestEnsureCachedClip_DedupsConcurrentCallers(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.EnsureCachedClip(context.Background(), "evt-shared", dir) // errors post-download (no ffmpeg in test env); irrelevant here
+			c.EnsureCachedClip(context.Background(), "evt-shared", dir, ClipSpan{}) // errors post-download (no ffmpeg in test env); irrelevant here
 		}()
 	}
 	time.Sleep(150 * time.Millisecond) // let all three join the same in-flight job

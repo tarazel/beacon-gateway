@@ -811,7 +811,8 @@ func (h *Handlers) SetEventKeep(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pinning is a shared-archive action: any user with access to the event's
 	// camera may pin/unpin it (lifecycle/retention itself stays admin-only).
-	if _, ok := h.eventForUser(w, r, userID, id); !ok {
+	ev, ok := h.eventForUser(w, r, userID, id)
+	if !ok {
 		return
 	}
 	var req keepRequest
@@ -827,9 +828,7 @@ func (h *Handlers) SetEventKeep(w http.ResponseWriter, r *http.Request) {
 		// Detached from the request: pull the clip into the cache so pinning
 		// preserves it regardless of Frigate's own recording retention.
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			if _, err := h.frigate.EnsureCachedClip(ctx, id, h.cfg.ClipsDir()); err != nil {
+			if err := h.frigate.CacheClipWhenComplete(id, h.cfg.ClipsDir(), ev.ClipSpan()); err != nil {
 				h.log.Warn("pin clip cache failed", "event_id", id, "err", err)
 			}
 		}()
@@ -1412,7 +1411,7 @@ func (h *Handlers) EventClip(w http.ResponseWriter, r *http.Request) {
 	}
 	// Serve from a disk cache so AVPlayer gets Range/206 support (Frigate's
 	// on-demand clip is a streamed remux with neither Content-Length nor Range).
-	if err := h.frigate.ServeCachedClip(w, r, id, h.cfg.ClipsDir()); err != nil {
+	if err := h.frigate.ServeCachedClip(w, r, id, h.cfg.ClipsDir(), ev.ClipSpan()); err != nil {
 		h.log.Warn("clip serve failed", "event_id", id, "err", err)
 		if !errors.Is(err, context.Canceled) {
 			writeError(w, http.StatusBadGateway, "clip unavailable")

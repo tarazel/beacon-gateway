@@ -122,3 +122,25 @@ func TestPruneOnceMissingDir(t *testing.T) {
 		t.Errorf("removed = %d, want 0", removed)
 	}
 }
+
+func TestPruneOnceRemovesOldTemporaryClips(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := writeFile(t, dir, "a.partial.mp4")
+	fresh := writeFile(t, dir, "b.partial.mp4")
+	stale := now.Add(-2 * time.Hour)
+	if err := os.Chtimes(old, stale, stale); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	removed, err := newTestPruner(dir, now, 30, nil).PruneOnce(context.Background())
+	if err != nil {
+		t.Fatalf("PruneOnce: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("removed = %d, want 1", removed)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("recent temporary clip removed: %v", err)
+	}
+}

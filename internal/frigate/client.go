@@ -272,49 +272,96 @@ func (c *Client) SearchEvents(ctx context.Context, query string, limit int, cams
 // ServeCachedClip serves event clip <id> with full HTTP Range support.
 // Frigate generates clips on-demand as a streamed ffmpeg remux with no
 // Content-Length and no Range support, which AVPlayer cannot play. So on the
-// first request we download the whole clip to <cacheDir>/<id>.mp4, then serve it
-// with http.ServeFile (which provides Range / 206 / Content-Length). Subsequent
+// first request we download the whole clip into cacheDir, then serve it with
+// http.ServeFile (which provides Range / 206 / Content-Length). Subsequent
 // range requests during playback are served straight from disk.
-func (c *Client) ServeCachedClip(w http.ResponseWriter, r *http.Request, id, cacheDir string) error {
-	cachePath, err := c.EnsureCachedClip(r.Context(), id, cacheDir)
+func (c *Client) ServeCachedClip(w http.ResponseWriter, r *http.Request, id, cacheDir string, span ClipSpan) error {
+	path, err := c.EnsureCachedClip(r.Context(), id, cacheDir, span)
 	if err != nil {
 		return err
 	}
-	http.ServeFile(w, r, cachePath)
+	if strings.HasSuffix(path, ProvisionalClipSuffix) {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	http.ServeFile(w, r, path)
 	return nil
 }
 
-// EnsureCachedClip downloads and remuxes event <id>'s clip into
-// <cacheDir>/<id>.mp4 if it isn't already cached, returning the cache path. Used
-// both by ServeCachedClip and to proactively cache a clip when it gets pinned.
+// CacheClipWhenComplete waits until all of an ended event's footage is saved,
+// then caches its clip. Used to cache clips ahead of any request and to preserve
+// pinned ones.
+func (c *Client) CacheClipWhenComplete(id, cacheDir string, span ClipSpan) error {
+	if at, ok := span.settlesAt(); ok {
+		time.Sleep(time.Until(at))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ClipCacheTimeout)
+	defer cancel()
+	_, err := c.EnsureCachedClip(ctx, id, cacheDir, span)
+	return err
+}
+
+// EnsureCachedClip returns the path of a cached clip for event <id>, downloading
+// and remuxing it if needed.
+//
+// Once the event's footage is complete the clip is kept as <cacheDir>/<id>.mp4,
+// and a copy saved before then is fetched again. Until then the caller gets a
+// temporary <id>.partial.mp4 holding what Frigate has so far, rebuilt after
+// provisionalClipTTL.
 //
 // The download+remux runs on a context detached from the caller's ctx (see
-// clipCacheTimeout), not the caller's own. A caller whose ctx is cancelled first
+// ClipCacheTimeout), not the caller's own. A caller whose ctx is cancelled first
 // (e.g. their HTTP client disconnected — routine on cellular: tower handoffs,
 // brief signal loss, backgrounding) just stops waiting; the fill keeps running in
 // the background so it, or any concurrent/retrying caller for the same id already
 // joined via clipGroup, can still finish it rather than restarting the expensive
 // download+ffmpeg remux from zero on every interrupted attempt.
-func (c *Client) EnsureCachedClip(ctx context.Context, id, cacheDir string) (string, error) {
-	cachePath := filepath.Join(cacheDir, id+".mp4")
-	// Fast path: already cached, no dedup needed.
-	if info, err := os.Stat(cachePath); err == nil && info.Size() > 0 {
-		return cachePath, nil
+func (c *Client) EnsureCachedClip(ctx context.Context, id, cacheDir string, span ClipSpan) (string, error) {
+	final := filepath.Join(cacheDir, id+".mp4")
+	provisional := filepath.Join(cacheDir, id+ProvisionalClipSuffix)
+	complete := span.complete(time.Now())
+
+	// Fast path: a kept copy that can't be improved on yet, or at all.
+	if info, ok := statClip(final); ok && (!complete || !span.Stale(info.ModTime())) {
+		return final, nil
+	}
+	dest := final
+	if !complete {
+		dest = provisional
+	}
+	current := func() bool {
+		info, ok := statClip(dest)
+		if !ok {
+			return false
+		}
+		if dest == final {
+			return !span.Stale(info.ModTime())
+		}
+		return time.Since(info.ModTime()) < provisionalClipTTL
+	}
+	if current() {
+		return dest, nil
 	}
 
-	resultCh := c.clipGroup.DoChan(id, func() (any, error) {
+	resultCh := c.clipGroup.DoChan(dest, func() (any, error) {
 		// Re-check: another caller may have finished the remux while we were
 		// dispatched but before we acquired dedup (or while a prior singleflight
-		// call for this id was still settling).
-		if info, err := os.Stat(cachePath); err == nil && info.Size() > 0 {
-			return cachePath, nil
+		// call for this file was still settling).
+		if current() {
+			return dest, nil
 		}
 		jobCtx, cancel := context.WithTimeout(context.Background(), ClipCacheTimeout)
 		defer cancel()
-		if err := c.cacheClip(jobCtx, id, cacheDir, cachePath); err != nil {
+		if _, ok := statClip(final); ok && dest == final {
+			c.refreshClip(jobCtx, id, cacheDir, final, span)
+			return final, nil
+		}
+		if err := c.cacheClip(jobCtx, id, cacheDir, dest); err != nil {
 			return "", err
 		}
-		return cachePath, nil
+		if dest == final {
+			os.Remove(provisional)
+		}
+		return dest, nil
 	})
 
 	select {
@@ -326,6 +373,32 @@ func (c *Client) EnsureCachedClip(ctx context.Context, id, cacheDir string) (str
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+}
+
+// refreshClip re-fetches a clip that was saved too early. The old copy stays
+// unless the new one is better; if the fetch fails it is retried on a later call.
+func (c *Client) refreshClip(ctx context.Context, id, cacheDir, path string, span ClipSpan) {
+	candidate := path + ".new"
+	if err := c.cacheClip(ctx, id, cacheDir, candidate); err != nil {
+		return
+	}
+	defer os.Remove(candidate)
+	if span.better(clipDurationSeconds(ctx, candidate), clipDurationSeconds(ctx, path)) {
+		os.Rename(candidate, path)
+		return
+	}
+	// Keep the old copy and mark it checked.
+	now := time.Now()
+	os.Chtimes(path, now, now)
+}
+
+// statClip returns the file info of a non-empty cached clip.
+func statClip(path string) (os.FileInfo, bool) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
+		return nil, false
+	}
+	return info, true
 }
 
 func (c *Client) cacheClip(ctx context.Context, id, cacheDir, cachePath string) error {
@@ -431,8 +504,7 @@ func (c *Client) cacheClip(ctx context.Context, id, cacheDir, cachePath string) 
 
 const (
 	// ClipCacheTimeout bounds the detached download+remux job started by
-	// EnsureCachedClip (and reused by callers that prewarm a clip ahead of any
-	// user request), independent of any one caller's own request lifetime.
+	// EnsureCachedClip, independent of any one caller's own request lifetime.
 	ClipCacheTimeout = 5 * time.Minute
 	// corruptClipDurationThreshold: a real Frigate event clip is at most minutes;
 	// anything past this is the EXT-1 timestamp corruption (frames smeared across
