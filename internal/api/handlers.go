@@ -1425,6 +1425,10 @@ type createInviteRequest struct {
 	Cameras          []string `json:"cameras,omitempty"`
 	Note             string   `json:"note,omitempty"`
 	ExpiresInSeconds int64    `json:"expires_in_seconds,omitempty"`
+	// MaxUses caps redemptions. Omitted/0 keeps the single-use default; -1 means
+	// unlimited. (0 can't mean unlimited here — it's indistinguishable from an
+	// omitted field in JSON, and defaulting to unlimited would be a footgun.)
+	MaxUses int `json:"max_uses,omitempty"`
 }
 
 type inviteOut struct {
@@ -1433,6 +1437,8 @@ type inviteOut struct {
 	Cameras    []string   `json:"cameras"`
 	Note       string     `json:"note,omitempty"`
 	Pending    bool       `json:"pending"`
+	MaxUses    int        `json:"max_uses"` // 0 = unlimited
+	Uses       int        `json:"uses"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	ConsumedAt *time.Time `json:"consumed_at,omitempty"`
@@ -1449,14 +1455,17 @@ func inviteToOut(inv auth.Invite) inviteOut {
 		Cameras:    cams,
 		Note:       inv.Note,
 		Pending:    inv.Pending(),
+		MaxUses:    inv.MaxUses,
+		Uses:       inv.Uses,
 		CreatedAt:  inv.CreatedAt,
 		ExpiresAt:  inv.ExpiresAt,
 		ConsumedAt: inv.ConsumedAt,
 	}
 }
 
-// CreateInvite (admin) mints a single-use invite code with a role + optional
-// camera scope. The invitee enters the code on first Sign in with Apple.
+// CreateInvite (admin) mints an invite code with a role + optional camera
+// scope. The invitee enters the code on first Sign in with Apple. Invites are
+// single-use unless max_uses says otherwise (-1 = unlimited).
 func (h *Handlers) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	userID, ok := auth.UserID(r.Context())
 	if !ok {
@@ -1488,6 +1497,17 @@ func (h *Handlers) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		t := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).Truncate(time.Second).UTC()
 		expiresAt = &t
 	}
+	// Wire -1 (unlimited) onto the store's 0 sentinel; omitted/0 stays single-use.
+	maxUses := req.MaxUses
+	switch {
+	case maxUses < -1:
+		writeError(w, http.StatusBadRequest, "max_uses must be -1 (unlimited) or a positive count")
+		return
+	case maxUses == -1:
+		maxUses = 0
+	case maxUses == 0:
+		maxUses = 1
+	}
 
 	var inv *auth.Invite
 	var err error
@@ -1497,7 +1517,7 @@ func (h *Handlers) CreateInvite(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "code generation failed")
 			return
 		}
-		inv, err = h.users.CreateInvite(r.Context(), code, role, req.Cameras, strings.TrimSpace(req.Note), userID, expiresAt)
+		inv, err = h.users.CreateInvite(r.Context(), code, role, req.Cameras, strings.TrimSpace(req.Note), userID, expiresAt, maxUses)
 		if err == nil {
 			break
 		}
