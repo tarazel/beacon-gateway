@@ -99,7 +99,7 @@ func TestRefreshTokenRedeemsOnceUnderConcurrency(t *testing.T) {
 func TestInviteAdmitsOneUserUnderConcurrency(t *testing.T) {
 	s, ctx := newTestStore(t)
 	code, _ := NewInviteCode()
-	if _, err := s.CreateInvite(ctx, code, RoleAdmin, []string{"porch"}, "", "", nil); err != nil {
+	if _, err := s.CreateInvite(ctx, code, RoleAdmin, []string{"porch"}, "", "", nil, 1); err != nil {
 		t.Fatalf("invite: %v", err)
 	}
 	got := countSuccesses(20, func(i int) bool {
@@ -124,6 +124,22 @@ func TestInviteAdmitsOneUserUnderConcurrency(t *testing.T) {
 	}
 	if n, _ := s.CountUsers(ctx); n != 1 {
 		t.Fatalf("rejected redemptions left accounts behind: %d users", n)
+	}
+}
+
+// A capped code admits exactly its cap, even when redeemed all at once.
+func TestMultiUseInviteHoldsItsCapUnderConcurrency(t *testing.T) {
+	s, ctx := newTestStore(t)
+	code, _ := NewInviteCode()
+	if _, err := s.CreateInvite(ctx, code, RoleMember, nil, "", "", nil, 3); err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	got := countSuccesses(20, func(i int) bool {
+		_, err := s.CreateUserFromInvite(ctx, NewUser{Provider: ProviderApple, Sub: "m-" + strings.Repeat("x", i+1)}, code)
+		return err == nil
+	})
+	if n, _ := s.CountUsers(ctx); got != 3 || n != 3 {
+		t.Fatalf("cap of 3 admitted %d (%d accounts)", got, n)
 	}
 }
 

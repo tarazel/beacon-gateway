@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -36,6 +37,7 @@ invite create options:
   --camera <id>           scope to a camera (repeatable; omit = all cameras)
   --note <text>           free-text note
   --expires <duration>    e.g. 168h, 30m (omit = never expires)
+  --max-uses <n>          redemptions allowed, or 'unlimited' (default: 1)
 
 create-user options:
   --name <text>           display name
@@ -270,6 +272,7 @@ func cmdInviteCreate(ctx context.Context, store *auth.Store, args []string) {
 	var cameras []string
 	var note string
 	var expiresAt *time.Time
+	maxUses := 1
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		next := func() string {
@@ -286,6 +289,17 @@ func cmdInviteCreate(ctx context.Context, store *auth.Store, args []string) {
 			cameras = append(cameras, next())
 		case a == "--note":
 			note = next()
+		case a == "--max-uses":
+			v := next()
+			if v == "unlimited" {
+				maxUses = 0
+				break
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				fatal("--max-uses must be a positive count or 'unlimited'")
+			}
+			maxUses = n
 		case a == "--expires":
 			d, err := time.ParseDuration(next())
 			if err != nil {
@@ -304,7 +318,7 @@ func cmdInviteCreate(ctx context.Context, store *auth.Store, args []string) {
 	if err != nil {
 		fatal("generate code: %v", err)
 	}
-	inv, err := store.CreateInvite(ctx, code, role, cameras, note, "", expiresAt)
+	inv, err := store.CreateInvite(ctx, code, role, cameras, note, "", expiresAt, maxUses)
 	if err != nil {
 		fatal("create invite: %v", err)
 	}
@@ -316,7 +330,29 @@ func cmdInviteCreate(ctx context.Context, store *auth.Store, args []string) {
 	if inv.ExpiresAt != nil {
 		exp = inv.ExpiresAt.Format(time.RFC3339)
 	}
-	fmt.Printf("invite code: %s\n  role:    %s\n  cameras: %s\n  expires: %s\n", inv.Code, inv.Role, scope, exp)
+	fmt.Printf("invite code: %s\n  role:    %s\n  cameras: %s\n  uses:    %s\n  expires: %s\n",
+		inv.Code, inv.Role, scope, formatMaxUses(inv.MaxUses), exp)
+}
+
+// formatMaxUses renders the redemption cap for humans ("unlimited", "single
+// use", or "N uses").
+func formatMaxUses(maxUses int) string {
+	switch maxUses {
+	case 0:
+		return "unlimited"
+	case 1:
+		return "single use"
+	default:
+		return fmt.Sprintf("%d uses", maxUses)
+	}
+}
+
+// formatMaxUsesShort renders the cap as a table-column denominator ("∞" or N).
+func formatMaxUsesShort(maxUses int) string {
+	if maxUses == 0 {
+		return "∞"
+	}
+	return strconv.Itoa(maxUses)
 }
 
 func cmdInviteList(ctx context.Context, store *auth.Store) {
@@ -329,23 +365,27 @@ func cmdInviteList(ctx context.Context, store *auth.Store) {
 		return
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "CODE\tROLE\tCAMERAS\tSTATUS\tEXPIRES\tNOTE")
+	fmt.Fprintln(tw, "CODE\tROLE\tCAMERAS\tSTATUS\tUSES\tEXPIRES\tNOTE")
 	for _, inv := range invites {
 		scope := "(all)"
 		if len(inv.Cameras) > 0 {
 			scope = strings.Join(inv.Cameras, ",")
 		}
+		// Expiry is reported ahead of exhaustion: a code that ran out *and*
+		// expired is best described by the reason it can't be reissued.
 		status := "pending"
-		if inv.ConsumedAt != nil {
-			status = "used"
-		} else if !inv.Pending() {
+		switch {
+		case inv.Expired():
 			status = "expired"
+		case inv.Exhausted():
+			status = "used"
 		}
+		uses := fmt.Sprintf("%d/%s", inv.Uses, formatMaxUsesShort(inv.MaxUses))
 		exp := "never"
 		if inv.ExpiresAt != nil {
 			exp = inv.ExpiresAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", inv.Code, inv.Role, scope, status, exp, inv.Note)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", inv.Code, inv.Role, scope, status, uses, exp, inv.Note)
 	}
 	tw.Flush()
 }

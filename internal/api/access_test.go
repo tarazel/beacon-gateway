@@ -60,7 +60,7 @@ func TestUnverifiedAdminEmailGetsNothing(t *testing.T) {
 	h.adminEmails["boss@example.com"] = struct{}{}
 	ctx := context.Background()
 	code, _ := auth.NewInviteCode()
-	if _, err := h.users.CreateInvite(ctx, code, auth.RoleMember, nil, "", "", nil); err != nil {
+	if _, err := h.users.CreateInvite(ctx, code, auth.RoleMember, nil, "", "", nil, 1); err != nil {
 		t.Fatalf("invite: %v", err)
 	}
 	// An invited user who isn't the first: unverified admin email must not promote
