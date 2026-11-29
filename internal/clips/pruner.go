@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tarazel/beacon-gateway/internal/frigate"
 )
 
 const defaultInterval = 6 * time.Hour
@@ -91,6 +93,15 @@ func (p *Pruner) PruneOnce(ctx context.Context) (int, error) {
 		}
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".mp4") {
+			continue
+		}
+		// Temporary clips of unfinished events are only useful for seconds.
+		if strings.HasSuffix(name, frigate.ProvisionalClipSuffix) {
+			if info, err := e.Info(); err == nil && p.now().Sub(info.ModTime()) > time.Hour {
+				if err := os.Remove(filepath.Join(p.dir, name)); err == nil {
+					removed++
+				}
+			}
 			continue
 		}
 		id := strings.TrimSuffix(name, ".mp4")

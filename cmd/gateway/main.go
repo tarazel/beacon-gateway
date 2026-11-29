@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -101,6 +103,7 @@ func run() error {
 		},
 	)
 	go clipPruner.Run(rootCtx)
+	go repairClips(rootCtx, log, eventStore, frigateClient, cfg.ClipsDir())
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -166,17 +169,50 @@ func buildPushTransport(_ context.Context, cfg *config.Config, settingsStore *se
 }
 
 // prewarmClip caches (downloads + remuxes) an event's clip ahead of any user
-// request. Runs in its own goroutine with a fresh, bounded context — the MQTT
-// message context is short-lived, but a remux can take a while. Best-effort:
-// failures are logged, not surfaced (the clip still remuxes on demand later).
-func prewarmClip(log *slog.Logger, frig *frigate.Client, cfg *config.Config, id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), frigate.ClipCacheTimeout)
-	defer cancel()
-	if _, err := frig.EnsureCachedClip(ctx, id, cfg.ClipsDir()); err != nil {
-		log.Warn("clip prewarm failed", "event_id", id, "err", err)
+// request, once Frigate has saved all of its footage. Runs in its own goroutine,
+// independent of the short-lived MQTT message context. Best-effort: failures are
+// logged, not surfaced (the clip still remuxes on demand later).
+func prewarmClip(log *slog.Logger, frig *frigate.Client, cfg *config.Config, state frigate.EventState) {
+	if err := frig.CacheClipWhenComplete(state.ID, cfg.ClipsDir(), events.StateClipSpan(state)); err != nil {
+		log.Warn("clip prewarm failed", "event_id", state.ID, "err", err)
 		return
 	}
-	log.Info("clip prewarmed", "event_id", id)
+	log.Info("clip prewarmed", "event_id", state.ID)
+}
+
+// repairClips re-fetches cached clips that were saved before Frigate had finished
+// recording their event, while it still has the footage.
+func repairClips(ctx context.Context, log *slog.Logger, store *events.Store, frig *frigate.Client, dir string) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.mp4"))
+	if err != nil {
+		log.Warn("clip repair failed", "err", err)
+		return
+	}
+	checked, replaced := 0, 0
+	for _, path := range paths {
+		if ctx.Err() != nil {
+			return
+		}
+		id := strings.TrimSuffix(filepath.Base(path), ".mp4")
+		ev, err := store.Get(ctx, id)
+		if err != nil || ev == nil { // temporary clips have no event row
+			continue
+		}
+		before, err := os.Stat(path)
+		if err != nil || !ev.ClipSpan().Stale(before.ModTime()) {
+			continue
+		}
+		checked++
+		if _, err := frig.EnsureCachedClip(ctx, id, dir, ev.ClipSpan()); err != nil {
+			continue
+		}
+		if after, err := os.Stat(path); err == nil && after.Size() != before.Size() {
+			replaced++
+		}
+	}
+	if checked > 0 {
+		log.Info("clip repair finished", "checked", checked, "replaced", replaced)
+	}
 }
 
 // ruleAdapter bridges the notifrules.Store to the apns.Ruler interface, keeping
@@ -210,7 +246,7 @@ func eventDispatcher(log *slog.Logger, store *events.Store, sender *apns.Sender,
 		// the background so the notification-tap → clip path skips the synchronous
 		// download+remux (which can exceed Cloudflare's timeout for long clips).
 		if ev.Type == frigate.PhaseEnd && ev.After.HasClip && frig != nil {
-			go prewarmClip(log, frig, cfg, ev.After.ID)
+			go prewarmClip(log, frig, cfg, ev.After)
 		}
 
 		if !created {

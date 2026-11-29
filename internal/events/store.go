@@ -27,6 +27,22 @@ type Event struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
+// StateClipSpan is the ClipSpan of an event as published by Frigate, rounded to
+// whole seconds like a stored event.
+func StateClipSpan(s frigate.EventState) frigate.ClipSpan {
+	span := frigate.ClipSpan{Start: time.Unix(fromUnixFloat(s.StartTime).Unix(), 0)}
+	if s.EndTime != nil {
+		end := time.Unix(fromUnixFloat(*s.EndTime).Unix(), 0)
+		span.End = &end
+	}
+	return span
+}
+
+// ClipSpan is when the event happened, as the clip cache needs it.
+func (e Event) ClipSpan() frigate.ClipSpan {
+	return frigate.ClipSpan{Start: e.StartTime, End: e.EndTime}
+}
+
 // PushTitle returns the notification title for an event's camera. Kept here (not
 // in cmd/gateway) so the MQTT dispatcher and the media-scoped push-metadata
 // endpoint — which the NSE reads when it gets a privacy-minimal relay push —
