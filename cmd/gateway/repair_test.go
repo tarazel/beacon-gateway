@@ -38,7 +38,7 @@ func TestRepairClipsFetchesOnlyEarlyCopies(t *testing.T) {
 	end := float64(time.Now().Add(-time.Hour).Unix())
 	for id, savedAfterEnd := range map[string]time.Duration{"early": time.Second, "late": 10 * time.Minute} {
 		ev := &frigate.MQTTEvent{Type: frigate.PhaseEnd, After: frigate.EventState{ID: id, Camera: "cam", Label: "person", StartTime: end - 20, EndTime: &end, HasClip: true}}
-		if _, err := store.Upsert(ctx, ev, []byte("{}")); err != nil {
+		if err := store.Upsert(ctx, ev, []byte("{}")); err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(dir, id+".mp4")

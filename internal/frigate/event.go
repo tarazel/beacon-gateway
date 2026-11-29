@@ -36,6 +36,16 @@ type EventState struct {
 	HasSnapshot bool     `json:"has_snapshot"`
 	HasClip     bool     `json:"has_clip"`
 	Zones       []string `json:"current_zones"`
+	// PositionChanges stays 0 while an object has never moved.
+	PositionChanges int `json:"position_changes"`
+}
+
+// Confirmed reports whether the event is worth showing to a person. Frigate
+// announces objects before they move, and saves no snapshot or clip for one that
+// never does (typically a false detection). Movement counts on its own so that
+// setups with snapshots and recording turned off are still notified.
+func (s EventState) Confirmed() bool {
+	return s.HasSnapshot || s.HasClip || s.PositionChanges > 0
 }
 
 func ParseEvent(payload []byte) (*MQTTEvent, error) {

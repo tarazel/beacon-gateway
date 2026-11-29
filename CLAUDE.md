@@ -211,7 +211,9 @@ screen; redemption creates their account and consumes the code in one transactio
 1. Frigate publishes to MQTT `frigate/events` with `type` (`new`/`update`/`end`)
    and the event state.
 2. Gateway upserts every phase into the `events` table.
-3. On the `new` phase only, the gateway selects devices (honoring mute + per-camera
+3. Once per event, on the first message (any phase) where it has a snapshot or
+   clip, or the object has moved (`EventState.Confirmed`), the gateway marks it
+   `confirmed_at` and selects devices (honoring mute + per-camera
    scope — all PII/selection logic lives here), then applies **per-user notification
    rules** (`internal/notifrules`) via the `apns.Ruler` seam: for each eligible
    user, their stored rule (label allowlist / zone / min-score / quiet-hours /
@@ -241,6 +243,10 @@ screen; redemption creates their account and consumes the code in one transactio
      (the transport holds a `tokenFn`, not a static token, since registration happens
      after startup). `RELAY_URL=off` disables the relay (direct mode);
      `RELAY_REGISTRATION_SECRET` is a legacy fallback.
+
+Unconfirmed events are also left out of `GET /api/events`. Frigate announces
+objects before they move and saves nothing for one that never does, so pushing on
+`new` sent notifications with no picture or video.
 
 On the `end` phase (clip now available), the dispatcher **pre-warms the clip
 cache** in the background (`prewarmClip` → `frigate.EnsureCachedClip`) so a later
