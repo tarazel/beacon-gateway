@@ -236,8 +236,7 @@ func eventDispatcher(log *slog.Logger, store *events.Store, sender *apns.Sender,
 			return
 		}
 
-		created, err := store.Upsert(ctx, ev, payload)
-		if err != nil {
+		if err := store.Upsert(ctx, ev, payload); err != nil {
 			log.Error("event upsert failed", "id", ev.After.ID, "err", err)
 			return
 		}
@@ -249,11 +248,20 @@ func eventDispatcher(log *slog.Logger, store *events.Store, sender *apns.Sender,
 			go prewarmClip(log, frig, cfg, ev.After)
 		}
 
-		if !created {
+		state := ev.After
+		if !state.Confirmed() {
+			return
+		}
+		// Push on whichever message first confirms the event, and only that one.
+		first, err := store.Confirm(ctx, state.ID)
+		if err != nil {
+			log.Error("event confirm failed", "id", state.ID, "err", err)
+			return
+		}
+		if !first {
 			return
 		}
 
-		state := ev.After
 		title := events.PushTitle(state.Camera)
 		body := events.PushBody(state.Label, state.SubLabel)
 		snapshotURL := ""

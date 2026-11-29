@@ -74,7 +74,7 @@ func NewStore(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
-func (s *Store) Upsert(ctx context.Context, ev *frigate.MQTTEvent, raw []byte) (created bool, err error) {
+func (s *Store) Upsert(ctx context.Context, ev *frigate.MQTTEvent, raw []byte) error {
 	state := ev.After
 	zonesJSON, _ := json.Marshal(state.Zones)
 
@@ -87,10 +87,11 @@ func (s *Store) Upsert(ctx context.Context, ev *frigate.MQTTEvent, raw []byte) (
 
 	now := time.Now().Unix()
 
-	res, err := s.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO events (id, camera, label, sub_label, start_time, end_time, top_score, has_snapshot, has_clip, zones, raw_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			sub_label = excluded.sub_label,
 			end_time = excluded.end_time,
 			top_score = excluded.top_score,
 			has_snapshot = excluded.has_snapshot,
@@ -113,11 +114,22 @@ func (s *Store) Upsert(ctx context.Context, ev *frigate.MQTTEvent, raw []byte) (
 		now,
 		now,
 	)
+	return err
+}
+
+// Confirm marks a stored event as worth showing, which adds it to List. It
+// returns true only on the first call for an event, so the caller can notify
+// exactly once.
+func (s *Store) Confirm(ctx context.Context, id string) (first bool, err error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE events SET confirmed_at = ? WHERE id = ? AND confirmed_at IS NULL`,
+		time.Now().Unix(), id,
+	)
 	if err != nil {
 		return false, err
 	}
-	rows, _ := res.RowsAffected()
-	return ev.Type == frigate.PhaseNew && rows == 1, nil
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // eventColumns is the shared SELECT list for the events table, kept in one place
@@ -170,8 +182,9 @@ type ListFilter struct {
 	Cameras []string
 }
 
+// List returns confirmed events, newest first.
 func (s *Store) List(ctx context.Context, f ListFilter) ([]Event, error) {
-	q := `SELECT ` + eventColumns + ` FROM events WHERE 1=1`
+	q := `SELECT ` + eventColumns + ` FROM events WHERE confirmed_at IS NOT NULL`
 	args := []any{}
 	if f.Camera != "" {
 		q += " AND camera = ?"
