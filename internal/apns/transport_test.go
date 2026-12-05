@@ -2,11 +2,13 @@ package apns
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
 	"github.com/tarazel/beacon-gateway/internal/relayclient"
 )
 
@@ -144,5 +146,77 @@ func TestRelayTransport_SubscriptionInactive(t *testing.T) {
 	_, err := tr.Deliver(context.Background(), "ios", "production", []string{"x"}, []byte(`{"aps":{"mutable-content":1}}`))
 	if !errors.Is(err, ErrSubscriptionInactive) {
 		t.Fatalf("want ErrSubscriptionInactive, got %v", err)
+	}
+}
+
+func TestRelayHTTPClient_RequiresPQ_TLS13(t *testing.T) {
+	tests := []struct {
+		name      string
+		serverTLS *tls.Config
+		wantErr   bool
+		wantCurve tls.CurveID
+	}{
+		{
+			name: "hybrid",
+			serverTLS: &tls.Config{
+				MinVersion:       tls.VersionTLS13,
+				MaxVersion:       tls.VersionTLS13,
+				CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			},
+			wantCurve: tls.X25519MLKEM768,
+		},
+		{
+			name: "classical TLS 1.3",
+			serverTLS: &tls.Config{
+				MinVersion:       tls.VersionTLS13,
+				MaxVersion:       tls.VersionTLS13,
+				CurvePreferences: []tls.CurveID{tls.X25519},
+			},
+			wantErr: true,
+		},
+		{
+			name: "TLS 1.2",
+			serverTLS: &tls.Config{
+				MinVersion:       tls.VersionTLS12,
+				MaxVersion:       tls.VersionTLS12,
+				CurvePreferences: []tls.CurveID{tls.X25519},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			srv.TLS = tt.serverTLS
+			srv.StartTLS()
+			defer srv.Close()
+
+			roots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+			client := relayHTTPClient()
+			transport := client.Transport.(*http.Transport).Clone()
+			tlsConfig := transport.TLSClientConfig.Clone()
+			tlsConfig.RootCAs = roots
+			transport.TLSClientConfig = tlsConfig
+			client.Transport = transport
+
+			resp, err := client.Get(srv.URL)
+			if tt.wantErr {
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("expected handshake failure")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("request failed: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.TLS == nil || resp.TLS.Version != tls.VersionTLS13 || resp.TLS.CurveID != tt.wantCurve {
+				t.Fatalf("negotiated TLS = %#v, want TLS 1.3 with group %v", resp.TLS, tt.wantCurve)
+			}
+		})
 	}
 }
