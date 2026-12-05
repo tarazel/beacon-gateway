@@ -3,6 +3,7 @@ package apns
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,11 +213,21 @@ type RelayTransport struct {
 	tokenFn func(context.Context) (string, error)
 }
 
+func relayHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		MaxVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+	}
+	return &http.Client{Timeout: 15 * time.Second, Transport: transport}
+}
+
 // NewRelayTransport builds a transport that POSTs to the relay's /v1/push. tokenFn
 // supplies the gateway's instance token at delivery time (see the field doc).
 func NewRelayTransport(baseURL string, tokenFn func(context.Context) (string, error), client *http.Client) *RelayTransport {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = relayHTTPClient()
 	}
 	return &RelayTransport{
 		client:  client,
@@ -292,7 +303,7 @@ func (r *RelayTransport) Deliver(ctx context.Context, platform, environment stri
 // returned InstanceToken is persisted by the caller and used for all later pushes.
 func RegisterWithRelay(ctx context.Context, baseURL string, req relay.RegisterRequest, client *http.Client) (*relay.RegisterResponse, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = relayHTTPClient()
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -324,7 +335,7 @@ func RegisterWithRelay(ctx context.Context, baseURL string, req relay.RegisterRe
 // URL for the app to open. Only meaningful in relay mode.
 func CheckoutWithRelay(ctx context.Context, baseURL, instanceToken, plan string, client *http.Client) (*relay.CheckoutResponse, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = relayHTTPClient()
 	}
 	buf, err := json.Marshal(relay.CheckoutRequest{Plan: plan})
 	if err != nil {
@@ -357,7 +368,7 @@ func CheckoutWithRelay(ctx context.Context, baseURL, instanceToken, plan string,
 // from the relay, authenticated by the instance token.
 func SubscriptionFromRelay(ctx context.Context, baseURL, instanceToken string, client *http.Client) (*relay.SubscriptionResponse, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = relayHTTPClient()
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/subscription", nil)
 	if err != nil {
