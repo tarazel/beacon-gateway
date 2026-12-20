@@ -26,9 +26,11 @@ type MQTTEvent struct {
 }
 
 type EventState struct {
-	ID          string   `json:"id"`
-	Camera      string   `json:"camera"`
-	Label       string   `json:"label"`
+	ID     string `json:"id"`
+	Camera string `json:"camera"`
+	Label  string `json:"label"`
+	// SubLabel is the name Frigate gave the object (a recognized face, a known
+	// plate, a classification), or nil. See UnmarshalJSON for the wire shapes.
 	SubLabel    *string  `json:"sub_label"`
 	StartTime   float64  `json:"start_time"`
 	EndTime     *float64 `json:"end_time"`
@@ -46,6 +48,37 @@ type EventState struct {
 // setups with snapshots and recording turned off are still notified.
 func (s EventState) Confirmed() bool {
 	return s.HasSnapshot || s.HasClip || s.PositionChanges > 0
+}
+
+// UnmarshalJSON accepts sub_label as Frigate sends it on frigate/events, a
+// [name, score] pair, and also as a bare string. Any other shape leaves SubLabel
+// nil instead of failing: a name Frigate formats differently must not cost the
+// whole event.
+func (s *EventState) UnmarshalJSON(b []byte) error {
+	type plain EventState // drops this method, so the decode below doesn't recurse
+	aux := struct {
+		*plain
+		SubLabel json.RawMessage `json:"sub_label"` // shadows plain's field
+	}{plain: (*plain)(s)}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	s.SubLabel = parseSubLabel(aux.SubLabel)
+	return nil
+}
+
+func parseSubLabel(raw json.RawMessage) *string {
+	var name string
+	if json.Unmarshal(raw, &name) != nil {
+		var pair []json.RawMessage
+		if json.Unmarshal(raw, &pair) != nil || len(pair) == 0 || json.Unmarshal(pair[0], &name) != nil {
+			return nil
+		}
+	}
+	if name == "" {
+		return nil
+	}
+	return &name
 }
 
 func ParseEvent(payload []byte) (*MQTTEvent, error) {
