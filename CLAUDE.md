@@ -105,7 +105,7 @@ GET    /api/subscription               # { managed, plan, sub_status, active, ex
 POST   /api/invites                    # ADMIN: { role?, cameras?[], note?, expires_in_seconds? } → invite + code
 GET    /api/invites                    # ADMIN: list invites
 DELETE /api/invites/{code}             # ADMIN: revoke an invite
-GET    /api/events                     # ?camera=&label=&since=&limit= (scoped to caller's cameras)
+GET    /api/events                     # ?camera=&label=&since=&until=&limit= (limit default 100, max 500; until inclusive, for paging back; scoped to caller's cameras)
 GET    /api/events/search              # ?query=&limit= — semantic (NL) search via Frigate CLIP embeddings; scope-filtered, relevance-ordered; 501 if Frigate semantic_search disabled
 GET    /api/events/{id}
 GET    /api/events/{id}/push           # { title, body, thread_id, has_snapshot } — MEDIA-scoped; NSE reads this to render a minimal relay push

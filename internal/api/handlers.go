@@ -864,6 +864,12 @@ func (h *Handlers) ListEvents(w http.ResponseWriter, r *http.Request) {
 			f.Since = &t
 		}
 	}
+	if s := q.Get("until"); s != "" {
+		if ts, err := strconv.ParseInt(s, 10, 64); err == nil {
+			t := time.Unix(ts, 0)
+			f.Until = &t
+		}
+	}
 	if l := q.Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil {
 			f.Limit = n
