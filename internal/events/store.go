@@ -171,12 +171,22 @@ func scanEvent(sc scanRow) (Event, error) {
 	return e, nil
 }
 
+// DefaultListLimit is the page size when a caller asks for none; MaxListLimit
+// caps what a caller may ask for. A larger request gets MaxListLimit, not the
+// default, so asking for more never returns less.
+const (
+	DefaultListLimit = 100
+	MaxListLimit     = 500
+)
+
 type ListFilter struct {
 	Camera string
 	Label  string
 	Since  *time.Time
-	Until  *time.Time
-	Limit  int
+	// Until is inclusive, so a client paging back with the oldest start time it
+	// holds gets that second again; it drops the repeats by id.
+	Until *time.Time
+	Limit int
 	// Cameras restricts results to this set of camera ids when non-empty. Used to
 	// enforce a user's per-camera access scope; independent of the Camera filter.
 	Cameras []string
@@ -209,8 +219,11 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Event, error) {
 		args = append(args, f.Until.Unix())
 	}
 	q += " ORDER BY start_time DESC"
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 100
+	switch {
+	case f.Limit <= 0:
+		f.Limit = DefaultListLimit
+	case f.Limit > MaxListLimit:
+		f.Limit = MaxListLimit
 	}
 	q += " LIMIT ?"
 	args = append(args, f.Limit)
